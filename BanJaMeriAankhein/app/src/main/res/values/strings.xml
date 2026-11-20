@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">BanJaMeriAankhein</string>
+    <string name="service_description">BanJaMeriAankhein reads the visible screen content so an AI model can describe it to you aloud. Content is sent to your chosen AI provider only when you start an action.</string>
+</resources>
