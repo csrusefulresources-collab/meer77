@@ -1,0 +1,49 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Project folder dhoondein
+        id: project
+        shell: bash
+        run: |
+          find_project() { find . -name settings.gradle -not -path './.git/*' | sort | sed -n '1p'; }
+          file="$(find_project)"
+          if [ -z "$file" ]; then
+            zip="$(find . -maxdepth 2 -name '*.zip' | sort | sed -n '1p')"
+            if [ -n "$zip" ]; then
+              unzip -oq "$zip" -d unzipped
+              file="$(find_project)"
+            fi
+          fi
+          if [ -z "$file" ]; then
+            echo "::error::settings.gradle nahi mili. FatwaSearchApp folder upload karein."
+            exit 1
+          fi
+          echo "dir=$(dirname "$file")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.7'
+
+      - name: Build debug APK
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: FatwaSearch-APK
+          path: ${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
