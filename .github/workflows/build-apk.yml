@@ -2,6 +2,10 @@ name: Build APK
 on:
   workflow_dispatch:
     inputs:
+      version:
+        description: Version name
+        required: false
+        default: ''
       notes:
         description: What is new in this update
         required: false
@@ -21,6 +25,8 @@ jobs:
         with:
           gradle-version: '8.9'
       - name: Add Auto Update to this build
+        env:
+          GHM_VERSION: ${{ github.event.inputs.version }}
         run: python3 .github/ghm-autoupdate/inject.py
       - name: Build APK
         working-directory: "GitHubManager"
@@ -85,7 +91,9 @@ jobs:
           if [ -z "$VCODE" ]; then echo "Could not read versionCode from the APK"; exit 1; fi
           TAG="v${VNAME:-0}-$VCODE"
           { if [ -n "$NOTES" ]; then echo "$NOTES"; else echo "Update $VNAME"; fi; echo; echo "---"; echo "versionCode: $VCODE"; } > /tmp/notes.txt
-          gh release create "$TAG" "$APK" --title "${VNAME:-Update} ($VCODE)" --notes-file /tmp/notes.txt --target "main" || { gh release upload "$TAG" "$APK" --clobber && gh release edit "$TAG" --notes-file /tmp/notes.txt; }
+          export VCODE VNAME APK
+          python3 -c "import json,os; print(json.dumps({'versionCode':int(os.environ['VCODE']),'versionName':os.environ['VNAME'],'whatsNew':os.environ.get('NOTES',''),'apk':os.path.basename(os.environ['APK']),'size':os.path.getsize(os.environ['APK'])}))" > /tmp/update.json
+          gh release create "$TAG" "$APK" /tmp/update.json --title "${VNAME:-Update} ($VCODE)" --notes-file /tmp/notes.txt --target "main" || { gh release upload "$TAG" "$APK" /tmp/update.json --clobber && gh release edit "$TAG" --notes-file /tmp/notes.txt; }
       - uses: actions/upload-artifact@v4
         with:
           name: "app-release-signed"
