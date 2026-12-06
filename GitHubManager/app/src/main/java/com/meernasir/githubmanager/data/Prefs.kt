@@ -1,0 +1,65 @@
+package com.meernasir.githubmanager.data
+
+import android.content.Context
+import org.json.JSONObject
+
+/** All app settings. Stored in private app storage (backup is disabled in the manifest). */
+class Prefs(ctx: Context) {
+    private val sp = ctx.applicationContext.getSharedPreferences("ghm_settings", Context.MODE_PRIVATE)
+
+    private fun s(k: String) = sp.getString(k, "") ?: ""
+    private fun put(k: String, v: String) { sp.edit().putString(k, v).apply() }
+
+    var token: String
+        get() = s("token")
+        set(v) = put("token", v)
+    var user: String
+        get() = s("user")
+        set(v) = put("user", v)
+    var sort: String
+        get() = s("sort").ifEmpty { "pushed" }
+        set(v) = put("sort", v)
+    var keyPath: String
+        get() = s("keyPath")
+        set(v) = put("keyPath", v)
+    var keyAlias: String
+        get() = s("keyAlias")
+        set(v) = put("keyAlias", v)
+    var keyPass: String
+        get() = s("keyPass")
+        set(v) = put("keyPass", v)
+    var keyPass2: String
+        get() = s("keyPass2")
+        set(v) = put("keyPass2", v)
+    var keyVer: String
+        get() = s("keyVer")
+        set(v) = put("keyVer", v)
+    var dark: Boolean
+        get() = sp.getBoolean("dark", false)
+        set(v) { sp.edit().putBoolean("dark", v).apply() }
+    var pins: Set<String>
+        get() = HashSet(sp.getStringSet("pins", emptySet()) ?: emptySet())
+        set(v) { sp.edit().putStringSet("pins", HashSet(v)).apply() }
+
+    /** repo full name -> key version already configured on that repo */
+    var synced: Map<String, String>
+        get() {
+            val out = HashMap<String, String>()
+            try {
+                val o = JSONObject(s("synced").ifEmpty { "{}" })
+                o.keys().forEach { k -> out[k] = o.optString(k) }
+            } catch (_: Exception) {
+            }
+            return out
+        }
+        set(v) {
+            val o = JSONObject()
+            v.forEach { (k, x) -> o.put(k, x) }
+            put("synced", o.toString())
+        }
+
+    fun clearLogin() {
+        token = ""
+        user = ""
+    }
+}
