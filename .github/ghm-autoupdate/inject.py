@@ -1,4 +1,4 @@
-# GitHub Manager Auto Update (kit version 2): runs inside the GitHub Actions build, before the APK is compiled.
+# GitHub Manager Auto Update (kit version 3): runs inside the GitHub Actions build, before the APK is compiled.
 # It adds the update checker to the app module for this build only. Your repository files are not changed.
 import glob
 import os
@@ -64,7 +64,7 @@ if "com.ghm.autoupdate" not in t:
 # 2. the update checker itself (every .java file of the kit)
 d = os.path.join(main, "java", "com", "ghm", "autoupdate")
 os.makedirs(d, exist_ok=True)
-for f in glob.glob(os.path.join(kit, "*.java")):
+for f in [os.path.join(kit, n) for n in ("GhmProvider.java", "GhmSettingsActivity.java")]:
     src = open(f, encoding="utf-8").read().replace("__GHM_REPO__", repo)
     open(os.path.join(d, os.path.basename(f)), "w", encoding="utf-8").write(src)
 
