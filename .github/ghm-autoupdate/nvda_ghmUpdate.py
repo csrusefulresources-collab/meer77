@@ -1,5 +1,5 @@
 # -*- coding: UTF-8 -*-
-# GitHub Manager Auto Update for NVDA add-ons (kit version 4).
+# GitHub Manager Auto Update for NVDA add-ons (kit version 5).
 # Added to the add-on automatically when it is built. It is a separate global plugin, so none of your own
 # add-on code is changed. At NVDA start (after 30 seconds) and then every 6 hours it looks at the latest
 # GitHub Release of this add-on. When a newer version exists it shows What's new and offers to download and
@@ -63,6 +63,50 @@ def _fetch_info():
         if e.code == 404:
             return None
         raise
+
+
+class _UpdateDialog(wx.Dialog):
+    """What's new in a read-only, scrollable text box; two buttons: Update now and Later."""
+
+    def __init__(self, parent, title, header, notes):
+        super().__init__(parent, title=title)
+        sizer = wx.BoxSizer(wx.VERTICAL)
+        label = wx.StaticText(self, label=header)
+        label.Wrap(500)
+        sizer.Add(label, 0, wx.ALL, 10)
+        self.notes = None
+        if notes:
+            sizer.Add(wx.StaticText(self, label="What's new:"), 0, wx.LEFT | wx.RIGHT, 10)
+            self.notes = wx.TextCtrl(self, value=notes, size=(520, 220), style=wx.TE_MULTILINE | wx.TE_READONLY)
+            sizer.Add(self.notes, 1, wx.ALL | wx.EXPAND, 10)
+        buttons = wx.BoxSizer(wx.HORIZONTAL)
+        update = wx.Button(self, wx.ID_OK, label="Update now")
+        later = wx.Button(self, wx.ID_CANCEL, label="Later")
+        buttons.Add(update, 0, wx.RIGHT, 10)
+        buttons.Add(later)
+        sizer.Add(buttons, 0, wx.ALL | wx.ALIGN_RIGHT, 10)
+        self.SetSizerAndFit(sizer)
+        update.SetDefault()
+        self.SetEscapeId(wx.ID_CANCEL)
+        self.CentreOnScreen()
+        (self.notes or update).SetFocus()
+
+
+def _ask_update(header, notes, title):
+    """True when the user chose Update now."""
+    try:
+        gui.mainFrame.prePopup()
+    except Exception:
+        pass
+    dlg = _UpdateDialog(gui.mainFrame, title, header, notes)
+    try:
+        return dlg.ShowModal() == wx.ID_OK
+    finally:
+        dlg.Destroy()
+        try:
+            gui.mainFrame.postPopup()
+        except Exception:
+            pass
 
 
 class GlobalPlugin(globalPluginHandler.GlobalPlugin):
@@ -150,11 +194,8 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
     # ---------------------------------------------------------------- installing
     def _offer(self, info, newest):
         notes = (info.get("whatsNew") or "").strip()
-        msg = "Version %s of %s is available. You have %s." % (newest, self._name, self._version)
-        if notes:
-            msg += "\n\nWhat's new:\n" + notes
-        msg += "\n\nDownload and install it now?"
-        if gui.messageBox(msg, "Update available: %s" % self._name, wx.YES_NO | wx.ICON_QUESTION) == wx.YES:
+        header = "Version %s of %s is available. You have %s." % (newest, self._name, self._version)
+        if _ask_update(header, notes, "Update available: %s" % self._name):
             asset = info.get("asset") or info.get("apk")
             ui.message("Downloading update")
             threading.Thread(target=self._download, args=(asset,), daemon=True).start()

@@ -27,7 +27,9 @@ import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
+import android.view.View;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -49,7 +51,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * GitHub Manager Auto Update (kit version 2).
+ * GitHub Manager Auto Update (kit version 5).
  * Added to the app automatically at build time. It
  *  - checks the latest GitHub Release of this repository every time the app is opened (and again every 30 minutes),
  *  - keeps retrying with growing pauses, and as soon as the network comes back, if a check failed,
@@ -392,25 +394,42 @@ public class GhmProvider extends ContentProvider {
         if (act == null || act.isFinishing()) return;
         if (shown != null && shown.isShowing()) return;
         shownCode = info.code;
-        String msg = "Version " + info.name + " is available. You are using " + installedName() + ".";
+        final int pad = (int) (20 * act.getResources().getDisplayMetrics().density);
+        final int maxH = act.getResources().getDisplayMetrics().heightPixels * 45 / 100;
+        LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(pad, pad / 2, pad, 0);
+        TextView head = new TextView(act);
+        head.setText("Version " + info.name + " is available. You are using " + installedName() + ".");
+        head.setTextSize(16);
+        box.addView(head);
         if (info.notes.length() > 0) {
-            String n = info.notes.length() > 800 ? info.notes.substring(0, 800) + "..." : info.notes;
-            msg += "\n\nWhat's new:\n" + n;
+            TextView label = new TextView(act);
+            label.setText("What's new:");
+            label.setPadding(0, pad / 2, 0, pad / 4);
+            label.setTextSize(16);
+            box.addView(label);
+            // long text scrolls inside its own area
+            ScrollView sv = new ScrollView(act) {
+                @Override protected void onMeasure(int w, int h) {
+                    super.onMeasure(w, View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST));
+                }
+            };
+            TextView body = new TextView(act);
+            body.setText(info.notes);
+            body.setTextSize(15);
+            body.setTextIsSelectable(true);
+            sv.addView(body);
+            box.addView(sv, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         }
-        final long code = info.code;
         shownOwner = act;
         shown = new AlertDialog.Builder(act)
             .setTitle("Update available")
-            .setMessage(msg)
+            .setView(box)
             .setPositiveButton("Update now", new DialogInterface.OnClickListener() {
                 @Override public void onClick(DialogInterface d, int w) { startDownload(act, info); }
             })
             .setNegativeButton("Later", null)
-            .setNeutralButton("Skip this version", new DialogInterface.OnClickListener() {
-                @Override public void onClick(DialogInterface d, int w) {
-                    prefs().edit().putLong("skip", code).apply();
-                }
-            })
             .show();
     }
 

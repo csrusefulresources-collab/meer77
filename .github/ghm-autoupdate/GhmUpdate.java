@@ -1,5 +1,7 @@
 package ghm;
 
+import java.awt.BorderLayout;
+import java.awt.Dimension;
 import java.awt.GraphicsEnvironment;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -15,11 +17,15 @@ import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import javax.swing.JLabel;
 import javax.swing.JOptionPane;
+import javax.swing.JPanel;
+import javax.swing.JScrollPane;
+import javax.swing.JTextArea;
 import javax.swing.SwingUtilities;
 
 /**
- * GitHub Manager Auto Update for Java and Kotlin (JVM) programs (kit version 3). JDK only, no libraries.
+ * GitHub Manager Auto Update for Java and Kotlin (JVM) programs (kit version 5). JDK only, no libraries.
  * Added to your project automatically when the release is built, together with ghm_version.txt and one call
  * GhmUpdate.auto() at the start of main().
  *   - checks the latest GitHub Release in the background, retries after network errors,
@@ -262,9 +268,22 @@ public final class GhmUpdate {
         try {
             SwingUtilities.invokeLater(new Runnable() {
                 @Override public void run() {
-                    int r = JOptionPane.showConfirmDialog(null, message(i) + "\n\nDownload it now?",
-                        "Update available", JOptionPane.YES_NO_OPTION);
-                    if (r == JOptionPane.YES_OPTION) {
+                    JPanel panel = new JPanel(new BorderLayout(0, 8));
+                    panel.add(new JLabel("Version " + i.version + " is available. You have " + currentVersion() + "."), BorderLayout.NORTH);
+                    if (i.notes.length() > 0) {
+                        JTextArea area = new JTextArea("What's new:\n" + i.notes, 10, 48);
+                        area.setEditable(false);
+                        area.setLineWrap(true);
+                        area.setWrapStyleWord(true);
+                        area.setCaretPosition(0);
+                        JScrollPane scroll = new JScrollPane(area);
+                        scroll.setPreferredSize(new Dimension(520, 220));
+                        panel.add(scroll, BorderLayout.CENTER);
+                    }
+                    Object[] options = {"Update now", "Later"};
+                    int r = JOptionPane.showOptionDialog(null, panel, "Update available", JOptionPane.DEFAULT_OPTION,
+                        JOptionPane.QUESTION_MESSAGE, null, options, options[0]);
+                    if (r == 0) {
                         new Thread(new Runnable() {
                             @Override public void run() { downloadAndTell(i); }
                         }).start();

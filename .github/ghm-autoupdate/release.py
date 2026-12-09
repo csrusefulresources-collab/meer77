@@ -1,4 +1,4 @@
-# GitHub Manager: build and publish an update release (kit version 4).
+# GitHub Manager: build and publish an update release (kit version 5).
 # Runs inside GitHub Actions for NVDA add-ons, Python, Lua and Java/Kotlin (JVM) projects.
 # It adds the update checker to the build only (your repository files are not committed), sets the version,
 # builds the file users download, and publishes a GitHub Release that the update checker reads.
@@ -7,8 +7,10 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import time
 import zipfile
 
 kind = os.environ.get("GHM_KIND", "")
@@ -18,10 +20,11 @@ repo = os.environ.get("GITHUB_REPOSITORY", "")
 run_no = int(os.environ.get("GITHUB_RUN_NUMBER", "1") or 1)
 branch = os.environ.get("GHM_BRANCH", "")
 dry = bool(os.environ.get("GHM_DRY"))
+publish_it = (os.environ.get("GHM_PUBLISH", "true").strip().lower() != "false")
 kit = os.path.dirname(os.path.abspath(__file__))
 root = os.getcwd()
 dist = os.path.join(root, "ghm_dist")
-SKIP = {".git", ".github", "ghm_dist", "ghm_work", "__pycache__", ".idea", "node_modules", ".venv", "venv", ".gradle", "ghm_update_backup"}
+SKIP = {".git", ".github", "ghm_dist", "ghm_work", "ghm_builds", "__pycache__", ".idea", "node_modules", ".venv", "venv", ".gradle", "ghm_update_backup"}
 repo_name = (repo.split("/")[-1] if repo else "app") or "app"
 
 
@@ -300,7 +303,6 @@ def build_jvm():
     os.makedirs(dist, exist_ok=True)
     out = os.path.join(dist, os.path.basename(best))
     if not dry:
-        import shutil
         shutil.copy(best, out)
     return out if not dry else best
 
@@ -334,13 +336,36 @@ def publish(asset, extras=()):
         run(["gh", "release", "edit", tag, "--title", title, "--notes-file", np_])
 
 
+def save_build(asset):
+    """Build only (no release): keep the file in ghm_builds/ of the repository so the phone can download it."""
+    out_dir = os.path.join(root, "ghm_builds")
+    shutil.rmtree(out_dir, ignore_errors=True)
+    os.makedirs(out_dir)
+    shutil.copy(asset, out_dir)
+    name = os.path.basename(asset)
+    print("Build saved:", name)
+    if dry:
+        return
+    run(["git", "config", "user.name", "github-actions[bot]"])
+    run(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"])
+    run(["git", "add", "-f", "ghm_builds"])
+    run(["git", "commit", "-m", "Build " + name + " [skip ci]"])
+    for _ in range(3):
+        subprocess.run(["git", "pull", "--rebase", "--autostash"])
+        if subprocess.run(["git", "push"]).returncode == 0:
+            return
+        time.sleep(3)
+    fail("Could not push the build to the repository.")
+
+
 builders = {"nvda": build_nvda, "python": build_python, "lua": build_lua, "jvm": build_jvm}
 if kind not in builders:
     fail("Unknown project kind: " + kind)
 print("Auto Update release:", kind, version)
 built = builders[kind]()
-if isinstance(built, tuple):
-    publish(built[0], built[1])
+main_asset = built[0] if isinstance(built, tuple) else built
+if publish_it:
+    publish(main_asset, built[1] if isinstance(built, tuple) else ())
 else:
-    publish(built)
+    save_build(main_asset)
 print("Done.")
