@@ -1,4 +1,4 @@
--- GitHub Manager Auto Update for Lua projects (kit version 3). Works with plain Lua 5.1 to 5.4, LuaJIT and LOVE.
+-- GitHub Manager Auto Update for Lua projects (kit version 4). Works with plain Lua 5.1 to 5.4, LuaJIT and LOVE.
 -- It uses curl (or wget / PowerShell on Windows) through os.execute, so no extra Lua library is needed.
 --
 -- Added to your project automatically when the release is built: ghm_update.lua (this file),
@@ -6,7 +6,8 @@
 --   require("ghm_update").auto()   starts a background refresh and shows "Update available" for an update
 --                                  found earlier (never blocks your program, works offline too)
 --   M.on_update = function(info)   lets your program show its own dialog (info.version, info.whatsNew)
---   M.check() / M.update(info)     manual check and install (downloads the release zip and extracts it)
+--   M.check() / M.update(info)     manual check and install (downloads the new code and overwrites your files)
+--   M.restart()                    starts the program again after an update
 --   lua ghm_update.lua check|update   from a terminal
 local M = {}
 M.repo = "__GHM_REPO__"
@@ -115,14 +116,49 @@ function M.root()
   return r
 end
 
---- Downloads the release zip and extracts it over this program. Returns true or false plus an error text.
+local function make_dir(path)
+  if windows then
+    os.execute('mkdir "' .. path:gsub("/", "\\") .. '" >nul 2>nul')
+  else
+    os.execute("mkdir -p " .. q(path) .. " >/dev/null 2>&1")
+  end
+end
+
+--- Writes every file of the downloaded bundle over this program (no unzip needed).
+local function apply_bundle(data, root)
+  local pos, count = 1, 0
+  while pos <= #data do
+    local _, he, len, path = data:find("^@@GHM (%d+) ([^\n]+)\n", pos)
+    if not he then break end
+    local n = tonumber(len)
+    local content = data:sub(he + 1, he + n)
+    pos = he + n + 2
+    if not (path:find("..", 1, true) or path:sub(1, 1) == "/" or path:find("^%a:") or path == "ghm_update_state.txt") then
+      local target = root .. "/" .. path
+      local dir = target:match("^(.*)/[^/]+$")
+      if dir then make_dir(dir) end
+      local tmp = target .. ".ghmnew"
+      local f = io.open(tmp, "wb")
+      if not f then return false, "cannot write " .. target end
+      f:write(content)
+      f:close()
+      os.remove(target)
+      if not os.rename(tmp, target) then return false, "cannot replace " .. target end
+      count = count + 1
+    end
+  end
+  if count == 0 then return false, "the update file was empty" end
+  return true
+end
+
+--- Downloads the release and writes its files over this program. Returns true, or false plus an error text.
 function M.update(info)
   if not info then
     local err
     info, err = M.check()
     if not info then return false, err or "already on the latest version" end
   end
-  local file = M.dir .. "/ghm_update_download.zip"
+  local file = M.dir .. "/ghm_update_download.bin"
   local link = url((info.asset:gsub(" ", "%%20")))
   local got = false
   for _, c in ipairs({
@@ -140,23 +176,29 @@ function M.update(info)
     end
   end
   if not got then os.remove(file) return false, "download failed" end
-  local root = M.root()
-  local done = false
-  local ex = {}
-  if windows then
-    ex[#ex + 1] = "tar -xf " .. q(file) .. " -C " .. q(root)
-    ex[#ex + 1] = 'powershell -NoProfile -Command "Expand-Archive -Force -Path \'' .. file .. '\' -DestinationPath \'' .. root .. '\'"'
-  else
-    ex[#ex + 1] = "unzip -oq " .. q(file) .. " -d " .. q(root)
-  end
-  for _, c in ipairs(ex) do
-    if okexec(os.execute(c)) then done = true break end
-  end
+  local f = io.open(file, "rb")
+  local data = f:read("*a")
+  f:close()
   os.remove(file)
-  if not done then return false, "could not extract the update (unzip, tar or PowerShell is needed)" end
+  local ok, err = apply_bundle(data, M.root())
+  if not ok then return false, err end
   os.remove(M.dir .. "/ghm_update_state.txt")
-  print("Updated to version " .. info.version .. ". Please restart the program.")
+  print("Updated to version " .. info.version .. ". The new code is used after a restart.")
   return true
+end
+
+--- Starts the program again (LOVE restarts itself; plain Lua starts the same script again), then ends this run.
+function M.restart()
+  if love and love.event and love.event.quit then
+    love.event.quit("restart")
+    return
+  end
+  if arg and arg[-1] and arg[0] then
+    local cmd = q(arg[-1]) .. " " .. q(arg[0])
+    for i = 1, #arg do cmd = cmd .. " " .. q(arg[i]) end
+    os.execute(cmd)
+    os.exit(0)
+  end
 end
 
 --- Call this once at start. Never blocks.
@@ -181,7 +223,7 @@ end
 if arg and arg[0] and tostring(arg[0]):match("ghm_update%.lua$") then
   if arg[1] == "update" then
     local ok, err = M.update()
-    if not ok then print(err) end
+    if not ok then print(err) else M.restart() end
   else
     local info, err = M.check()
     if info then print(M.describe(info)) elseif err then print(err) else print("You are on the latest version (" .. M.version .. ").") end

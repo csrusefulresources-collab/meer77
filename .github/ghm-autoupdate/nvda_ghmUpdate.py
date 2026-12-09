@@ -1,5 +1,5 @@
 # -*- coding: UTF-8 -*-
-# GitHub Manager Auto Update for NVDA add-ons (kit version 3).
+# GitHub Manager Auto Update for NVDA add-ons (kit version 4).
 # Added to the add-on automatically when it is built. It is a separate global plugin, so none of your own
 # add-on code is changed. At NVDA start (after 30 seconds) and then every 6 hours it looks at the latest
 # GitHub Release of this add-on. When a newer version exists it shows What's new and offers to download and
@@ -15,6 +15,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import addonHandler
 import globalPluginHandler
 import gui
 import logHandler
@@ -116,8 +117,10 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         info, err = None, None
         try:
             info = _fetch_info()
+            logHandler.log.info("GHM update: %s installed=%s newest=%s" % (REPO, self._version, (info or {}).get("version")))
         except Exception as e:
             err = str(e) or e.__class__.__name__
+            logHandler.log.info("GHM update: check failed: %s" % err)
         wx.CallAfter(self._done, info, err, manual)
 
     def _done(self, info, err, manual):
@@ -137,8 +140,11 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             if manual or self._shown != newest:
                 self._shown = newest
                 self._offer(info, newest)
+        elif manual and not info:
+            gui.messageBox("No published release was found on GitHub for %s yet.\nPublish a release from GitHub Manager first." % REPO,
+                           "Update check: %s" % self._name, wx.OK | wx.ICON_INFORMATION)
         elif manual:
-            gui.messageBox("You are using the latest version (%s)." % self._version,
+            gui.messageBox("You are using the latest version.\nInstalled: %s\nNewest on GitHub: %s" % (self._version, newest),
                            "Update check: %s" % self._name, wx.OK | wx.ICON_INFORMATION)
 
     # ---------------------------------------------------------------- installing
@@ -169,9 +175,54 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                          "Update: %s" % self._name, wx.OK | wx.ICON_ERROR)
 
     def _install(self, path):
+        """Installs the downloaded add-on inside NVDA, then offers to restart NVDA so the update starts."""
+        installed = False
         try:
-            # NVDA opens its own "Install add-on" dialog for .nvda-addon files
+            bundle = addonHandler.AddonBundle(path)
+            previous = None
+            for addon in addonHandler.getAvailableAddons():
+                if not addon.isPendingRemove and bundle.name.lower() == addon.manifest["name"].lower():
+                    previous = addon
+                    break
+            addonHandler.installAddonBundle(bundle)
+            if previous is not None:
+                previous.requestRemove()
+            installed = True
+            logHandler.log.info("GHM update: installed %s" % path)
+        except Exception:
+            logHandler.log.warning("GHM update: direct install failed, using NVDA's own installer", exc_info=True)
+        if installed:
+            if gui.messageBox(
+                "%s was updated. NVDA must restart to start the new version.\n\nRestart NVDA now?" % self._name,
+                "Update installed: %s" % self._name, wx.YES_NO | wx.YES_DEFAULT | wx.ICON_QUESTION) == wx.YES:
+                try:
+                    import core
+                    core.restart()
+                except Exception:
+                    logHandler.log.warning("GHM update: restart failed", exc_info=True)
+                    gui.messageBox("Please restart NVDA by hand (NVDA menu, Exit, Restart).", "Update: %s" % self._name)
+            return
+        # NVDA's own dialogs (they also offer the restart)
+        for attempt in (self._nvda_install_dialog, self._nvda_remote_install):
+            try:
+                if attempt(path):
+                    return
+            except Exception:
+                logHandler.log.warning("GHM update: install method failed", exc_info=True)
+        try:
             os.startfile(path)
         except Exception:
             gui.messageBox("The update was downloaded to:\n%s\nOpen this file to install it." % path,
                            "Update: %s" % self._name, wx.OK | wx.ICON_INFORMATION)
+
+    @staticmethod
+    def _nvda_install_dialog(path):
+        from gui import addonGui
+        addonGui.installAddon(gui.mainFrame, path)
+        return True
+
+    @staticmethod
+    def _nvda_remote_install(path):
+        from gui import addonGui
+        addonGui.handleRemoteAddonInstall(path)
+        return True
