@@ -49,7 +49,7 @@ public class GhmSettingsActivity extends Activity {
         box.addView(notes);
 
         update = new Button(this);
-        update.setText("Update now");
+        update.setText("Update");
         update.setVisibility(View.GONE);
         update.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {

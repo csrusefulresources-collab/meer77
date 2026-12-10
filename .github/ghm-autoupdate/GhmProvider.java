@@ -51,7 +51,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * GitHub Manager Auto Update (kit version 5).
+ * GitHub Manager Auto Update (kit version 6).
  * Added to the app automatically at build time. It
  *  - checks the latest GitHub Release of this repository every time the app is opened (and again every 30 minutes),
  *  - keeps retrying with growing pauses, and as soon as the network comes back, if a check failed,
@@ -96,6 +96,7 @@ public class GhmProvider extends ContentProvider {
     private static long shownCode = -1;
 
     private static File readyApk;
+    private static boolean installWanted = false;
     private static AlertDialog shown;
     private static Activity shownOwner;
 
@@ -174,7 +175,7 @@ public class GhmProvider extends ContentProvider {
             @Override public void onActivityStarted(Activity activity) { }
             @Override public void onActivityResumed(Activity activity) {
                 current = activity;
-                if (readyApk != null) {
+                if (readyApk != null && installWanted) {
                     tryInstall(activity);
                     return;
                 }
@@ -209,7 +210,7 @@ public class GhmProvider extends ContentProvider {
                 @Override public void onAvailable(Network network) {
                     UI.post(new Runnable() {
                         @Override public void run() {
-                            if (failCount > 0 && !working && current != null && readyApk == null) startCheck();
+                            if (failCount > 0 && !working && current != null) startCheck();
                         }
                     });
                 }
@@ -272,7 +273,7 @@ public class GhmProvider extends ContentProvider {
             nextTry = now + wait;
             UI.postDelayed(new Runnable() {
                 @Override public void run() {
-                    if (!working && current != null && readyApk == null && System.currentTimeMillis() >= nextTry) startCheck();
+                    if (!working && current != null && System.currentTimeMillis() >= nextTry) startCheck();
                 }
             }, wait + 500);
             return;
@@ -426,7 +427,7 @@ public class GhmProvider extends ContentProvider {
         shown = new AlertDialog.Builder(act)
             .setTitle("Update available")
             .setView(box)
-            .setPositiveButton("Update now", new DialogInterface.OnClickListener() {
+            .setPositiveButton("Update", new DialogInterface.OnClickListener() {
                 @Override public void onClick(DialogInterface d, int w) { startDownload(act, info); }
             })
             .setNegativeButton("Later", null)
@@ -436,6 +437,12 @@ public class GhmProvider extends ContentProvider {
     /** Downloads the APK with a progress dialog, then opens the installer. */
     public static void startDownload(final Activity act, final Info info) {
         if (working) return;
+        File old = new File(new File(app.getCacheDir(), "ghm_update"), APK_NAME);
+        if (old.exists() && info.size > 0 && old.length() == info.size && prefs().getLong("downloaded_code", -1) == info.code) {
+            readyApk = old;
+            showDownloaded(act);
+            return;
+        }
         working = true;
         cancelDownload = false;
         LinearLayout box = new LinearLayout(act);
@@ -520,22 +527,46 @@ public class GhmProvider extends ContentProvider {
                             return;
                         }
                         readyApk = out;
-                        Activity a = current != null ? current : act;
-                        tryInstall(a);
+                        prefs().edit().putLong("downloaded_code", info.code).apply();
+                        showDownloaded(current != null ? current : act);
                     }
                 });
             }
         }).start();
     }
 
+    /** 100% downloaded: tell the user, then Close or Install. */
+    private static void showDownloaded(final Activity act) {
+        if (act == null || act.isFinishing() || readyApk == null) return;
+        if (shown != null && shown.isShowing()) {
+            try { shown.dismiss(); } catch (Exception ignored) { }
+        }
+        shownOwner = act;
+        shown = new AlertDialog.Builder(act)
+            .setTitle("Update downloaded")
+            .setMessage("The update was downloaded successfully. Tap Install to install it over the current version, or Close to install it later.")
+            .setCancelable(false)
+            .setNegativeButton("Close", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int w) { installWanted = false; }
+            })
+            .setPositiveButton("Install", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int w) {
+                    installWanted = true;
+                    tryInstall(act);
+                }
+            })
+            .show();
+    }
+
+    /** Opens the Android installer. Asks for "Allow from this source" first when that permission is missing. */
     private static void tryInstall(final Activity act) {
-        if (readyApk == null || act == null || act.isFinishing()) return;
+        if (readyApk == null || !installWanted || act == null || act.isFinishing()) return;
         if (shown != null && shown.isShowing()) return;
         if (Build.VERSION.SDK_INT >= 26 && !act.getPackageManager().canRequestPackageInstalls()) {
             shownOwner = act;
             shown = new AlertDialog.Builder(act)
                 .setTitle("Allow installing updates")
-                .setMessage("Android needs your permission to install the update. Tap Open settings, switch on Allow from this source, then come back.")
+                .setMessage("Android needs your permission to install the update. Tap Open settings, switch on Allow from this source, then come back: the installer opens by itself.")
                 .setPositiveButton("Open settings", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) {
                         Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + act.getPackageName()));
@@ -543,13 +574,13 @@ public class GhmProvider extends ContentProvider {
                     }
                 })
                 .setNegativeButton("Cancel", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int w) { readyApk = null; }
+                    @Override public void onClick(DialogInterface d, int w) { installWanted = false; }
                 })
                 .setCancelable(false)
                 .show();
             return;
         }
-        readyApk = null;
+        installWanted = false;
         try {
             Uri uri = Uri.parse("content://" + act.getPackageName() + ".ghm.autoupdate/" + APK_NAME);
             Intent i = new Intent(Intent.ACTION_VIEW);

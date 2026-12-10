@@ -1,5 +1,5 @@
 # -*- coding: UTF-8 -*-
-# GitHub Manager Auto Update for NVDA add-ons (kit version 5).
+# GitHub Manager Auto Update for NVDA add-ons (kit version 6).
 # Added to the add-on automatically when it is built. It is a separate global plugin, so none of your own
 # add-on code is changed. At NVDA start (after 30 seconds) and then every 6 hours it looks at the latest
 # GitHub Release of this add-on. When a newer version exists it shows What's new and offers to download and
@@ -66,7 +66,7 @@ def _fetch_info():
 
 
 class _UpdateDialog(wx.Dialog):
-    """What's new in a read-only, scrollable text box; two buttons: Update now and Later."""
+    """What's new in a read-only, scrollable text box; two buttons: Later and Update."""
 
     def __init__(self, parent, title, header, notes):
         super().__init__(parent, title=title)
@@ -80,10 +80,10 @@ class _UpdateDialog(wx.Dialog):
             self.notes = wx.TextCtrl(self, value=notes, size=(520, 220), style=wx.TE_MULTILINE | wx.TE_READONLY)
             sizer.Add(self.notes, 1, wx.ALL | wx.EXPAND, 10)
         buttons = wx.BoxSizer(wx.HORIZONTAL)
-        update = wx.Button(self, wx.ID_OK, label="Update now")
         later = wx.Button(self, wx.ID_CANCEL, label="Later")
-        buttons.Add(update, 0, wx.RIGHT, 10)
-        buttons.Add(later)
+        update = wx.Button(self, wx.ID_OK, label="Update")
+        buttons.Add(later, 0, wx.RIGHT, 10)
+        buttons.Add(update)
         sizer.Add(buttons, 0, wx.ALL | wx.ALIGN_RIGHT, 10)
         self.SetSizerAndFit(sizer)
         update.SetDefault()
@@ -93,7 +93,7 @@ class _UpdateDialog(wx.Dialog):
 
 
 def _ask_update(header, notes, title):
-    """True when the user chose Update now."""
+    """True when the user chose Update."""
     try:
         gui.mainFrame.prePopup()
     except Exception:
