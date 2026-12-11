@@ -1,5 +1,5 @@
 # -*- coding: UTF-8 -*-
-# GitHub Manager Auto Update for NVDA add-ons (kit version 6).
+# GitHub Manager Auto Update for NVDA add-ons (kit version 7).
 # Added to the add-on automatically when it is built. It is a separate global plugin, so none of your own
 # add-on code is changed. At NVDA start (after 30 seconds) and then every 6 hours it looks at the latest
 # GitHub Release of this add-on. When a newer version exists it shows What's new and offers to download and
@@ -16,6 +16,7 @@ import urllib.parse
 import urllib.request
 
 import addonHandler
+import hashlib
 import globalPluginHandler
 import gui
 import logHandler
@@ -54,15 +55,42 @@ def _get(url, timeout=20):
     return urllib.request.urlopen(req, timeout=timeout)
 
 
-def _fetch_info():
-    """Returns the info dict of the latest release, or None when there is no release yet."""
+def _beta_file():
+    import globalVars
+    return os.path.join(globalVars.appArgs.configPath, "ghmUpdate-%s.beta" % REPO.replace("/", "_"))
+
+
+def _beta_on():
     try:
-        with _get("https://github.com/%s/releases/latest/download/update.json" % REPO) as r:
-            return json.loads(r.read().decode("utf-8"))
+        return os.path.isfile(_beta_file())
+    except Exception:
+        return False
+
+
+def _fetch_from(base):
+    try:
+        with _get(base + "update.json") as r:
+            info = json.loads(r.read().decode("utf-8"))
+        info["_base"] = base
+        return info
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return None
         raise
+
+
+def _fetch_info():
+    """Newest release (stable, and beta when switched on), or None when nothing is published yet."""
+    stable = _fetch_from("https://github.com/%s/releases/latest/download/" % REPO)
+    if not _beta_on():
+        return stable
+    try:
+        beta = _fetch_from("https://github.com/%s/releases/download/beta/" % REPO)
+    except Exception:
+        beta = None
+    if beta and (not stable or _vtuple(beta.get("version") or beta.get("versionName")) > _vtuple(stable.get("version") or stable.get("versionName"))):
+        return beta
+    return stable
 
 
 class _UpdateDialog(wx.Dialog):
@@ -118,11 +146,15 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         self._busy = False
         self._shown = None
         self._menuItem = None
+        self._betaItem = None
         self.scriptCategory = self._name
         try:
             tools = gui.mainFrame.sysTrayIcon.toolsMenu
             self._menuItem = tools.Append(wx.ID_ANY, "Check for updates: %s" % self._name)
             gui.mainFrame.sysTrayIcon.Bind(wx.EVT_MENU, lambda evt: self._check(True), self._menuItem)
+            self._betaItem = tools.AppendCheckItem(wx.ID_ANY, "Receive beta versions: %s" % self._name)
+            self._betaItem.Check(_beta_on())
+            gui.mainFrame.sysTrayIcon.Bind(wx.EVT_MENU, self._toggle_beta, self._betaItem)
         except Exception:
             logHandler.log.debugWarning("GHM update: cannot add menu item", exc_info=True)
         self._schedule(FIRST_CHECK_SECONDS)
@@ -133,9 +165,22 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                 self._timer.cancel()
             if self._menuItem:
                 gui.mainFrame.sysTrayIcon.toolsMenu.Remove(self._menuItem)
+            if self._betaItem:
+                gui.mainFrame.sysTrayIcon.toolsMenu.Remove(self._betaItem)
         except Exception:
             pass
         super().terminate()
+
+    def _toggle_beta(self, evt):
+        try:
+            if _beta_on():
+                os.remove(_beta_file())
+            else:
+                open(_beta_file(), "w").close()
+            ui.message("Beta versions %s" % ("on" if _beta_on() else "off"))
+        except Exception:
+            logHandler.log.warning("GHM update: cannot change the beta setting", exc_info=True)
+        self._check(True)
 
     @scriptHandler.script(description="Check for updates of this add-on")
     def script_checkForUpdates(self, gesture):
@@ -198,18 +243,25 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         if _ask_update(header, notes, "Update available: %s" % self._name):
             asset = info.get("asset") or info.get("apk")
             ui.message("Downloading update")
-            threading.Thread(target=self._download, args=(asset,), daemon=True).start()
+            threading.Thread(target=self._download, args=(info, asset), daemon=True).start()
 
-    def _download(self, asset):
+    def _download(self, info, asset):
         try:
-            url = "https://github.com/%s/releases/latest/download/%s" % (REPO, urllib.parse.quote(asset))
+            base = info.get("_base") or "https://github.com/%s/releases/latest/download/" % REPO
+            url = base + urllib.parse.quote(asset)
             path = os.path.join(tempfile.gettempdir(), asset)
+            digest = hashlib.sha256()
             with _get(url, 60) as r, open(path, "wb") as out:
                 while True:
                     chunk = r.read(65536)
                     if not chunk:
                         break
                     out.write(chunk)
+                    digest.update(chunk)
+            expected = (info.get("sha256") or "").lower()
+            if expected and digest.hexdigest() != expected:
+                os.remove(path)
+                raise IOError("the downloaded file is damaged (checksum does not match)")
             wx.CallAfter(self._install, path)
         except Exception as e:
             wx.CallAfter(gui.messageBox, "Download failed: %s\nPlease try again later." % e,

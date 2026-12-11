@@ -1,9 +1,10 @@
-# GitHub Manager: build and publish an update release (kit version 5).
+# GitHub Manager: build and publish an update release (kit version 7).
 # Runs inside GitHub Actions for NVDA add-ons, Python, Lua and Java/Kotlin (JVM) projects.
 # It adds the update checker to the build only (your repository files are not committed), sets the version,
 # builds the file users download, and publishes a GitHub Release that the update checker reads.
 import ast
 import glob
+import hashlib
 import json
 import os
 import re
@@ -21,10 +22,11 @@ run_no = int(os.environ.get("GITHUB_RUN_NUMBER", "1") or 1)
 branch = os.environ.get("GHM_BRANCH", "")
 dry = bool(os.environ.get("GHM_DRY"))
 publish_it = (os.environ.get("GHM_PUBLISH", "true").strip().lower() != "false")
+channel = (os.environ.get("GHM_CHANNEL") or "stable").strip().lower()
 kit = os.path.dirname(os.path.abspath(__file__))
 root = os.getcwd()
 dist = os.path.join(root, "ghm_dist")
-SKIP = {".git", ".github", "ghm_dist", "ghm_work", "ghm_builds", "__pycache__", ".idea", "node_modules", ".venv", "venv", ".gradle", "ghm_update_backup"}
+SKIP = {".git", ".github", "ghm_dist", "ghm_work", "ghm_builds", "ghm_pyi", "__pycache__", ".idea", "node_modules", ".venv", "venv", ".gradle", "ghm_update_backup"}
 repo_name = (repo.split("/")[-1] if repo else "app") or "app"
 
 
@@ -307,30 +309,73 @@ def build_jvm():
     return out if not dry else best
 
 
+# ------------------------------------------------------------------ Python -> Windows .exe
+def build_pyexe():
+    entry = find_py_entry()
+    if not entry:
+        fail("No main Python file found (main.py, app.py or a file with if __name__ == '__main__').")
+    run([sys.executable, "-m", "pip", "install", "pyinstaller"])
+    req = os.path.join(root, "requirements.txt")
+    if os.path.isfile(req):
+        run([sys.executable, "-m", "pip", "install", "-r", req])
+    out_dir = os.path.join(root, "ghm_pyi")
+    work = os.path.join(root, "ghm_work")
+    run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--onefile", "--name", repo_name,
+         "--distpath", out_dir, "--workpath", work, "--specpath", work, entry])
+    built = sorted(glob.glob(os.path.join(out_dir, "*")), key=os.path.getmtime)
+    if not built and not dry:
+        fail("PyInstaller did not create a file.")
+    src = built[-1] if built else os.path.join(out_dir, repo_name + ".exe")
+    ext = os.path.splitext(src)[1] or ".exe"
+    out = os.path.join(dist, repo_name + "-" + version + ext)
+    if not dry:
+        os.makedirs(dist, exist_ok=True)
+        shutil.copy(src, out)
+    return out
+
+
 # ------------------------------------------------------------------ publish
 def esc(s):
     return s.replace("\\", "\\\\").replace("\r", "").replace("\n", "\\n")
 
 
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def publish(asset, extras=()):
     name = os.path.basename(asset)
     size = os.path.getsize(asset) if os.path.exists(asset) else 0
+    sha = sha256_file(asset) if os.path.exists(asset) else ""
     info = {"versionName": version, "version": version, "versionCode": run_no, "whatsNew": notes,
-            "asset": name, "apk": name, "size": size}
+            "asset": name, "apk": name, "size": size, "sha256": sha, "channel": channel}
     os.makedirs(dist, exist_ok=True)
     jp, tp, np_ = os.path.join(dist, "update.json"), os.path.join(dist, "update.txt"), os.path.join(dist, "notes.txt")
     write(jp, json.dumps(info, indent=2, ensure_ascii=False) + "\n")
-    write(tp, "versionName=%s\nversionCode=%d\nasset=%s\nsize=%d\nwhatsNew=%s\n" % (version, run_no, name, size, esc(notes)))
+    write(tp, "versionName=%s\nversionCode=%d\nasset=%s\nsize=%d\nsha256=%s\nwhatsNew=%s\n" % (version, run_no, name, size, sha, esc(notes)))
     write(np_, (notes.strip() or "Update " + version) + "\n\n---\nversionCode: %d\n" % run_no)
-    tag = "v" + re.sub(r"[^0-9A-Za-z._-]", "-", version)
-    title = repo_name + " " + version
-    print("Release", tag, "asset", name, size, "bytes")
+    beta = channel == "beta"
+    tag = "beta" if beta else "v" + re.sub(r"[^0-9A-Za-z._-]", "-", version)
+    title = repo_name + " " + version + (" (beta)" if beta else "")
+    print("Release", tag, "asset", name, size, "bytes", "sha256", sha[:12])
     cmd = ["gh", "release", "create", tag, asset] + list(extras) + [jp, tp, "--title", title, "--notes-file", np_]
+    if beta:
+        cmd.append("--prerelease")
     if branch:
         cmd += ["--target", branch]
     print("$", " ".join(cmd))
     if dry:
         return
+    if beta:
+        # the beta release always has the same tag: replace the old one
+        subprocess.run(["gh", "release", "delete", "beta", "--yes", "--cleanup-tag"])
     if subprocess.run(cmd).returncode != 0:
         run(["gh", "release", "upload", tag, asset] + list(extras) + [jp, tp, "--clobber"])
         run(["gh", "release", "edit", tag, "--title", title, "--notes-file", np_])
@@ -339,6 +384,8 @@ def publish(asset, extras=()):
 def save_build(asset):
     """Build only (no release): keep the file in ghm_builds/ of the repository so the phone can download it."""
     out_dir = os.path.join(root, "ghm_builds")
+    if os.path.exists(asset) and os.path.getsize(asset) > 95 * 1024 * 1024:
+        fail("The file is larger than 95 MB and cannot be saved in the repository. Use Publish Update Release (Release assets take up to 2 GB).")
     shutil.rmtree(out_dir, ignore_errors=True)
     os.makedirs(out_dir)
     shutil.copy(asset, out_dir)
@@ -358,7 +405,7 @@ def save_build(asset):
     fail("Could not push the build to the repository.")
 
 
-builders = {"nvda": build_nvda, "python": build_python, "lua": build_lua, "jvm": build_jvm}
+builders = {"nvda": build_nvda, "python": build_python, "lua": build_lua, "jvm": build_jvm, "pyexe": build_pyexe}
 if kind not in builders:
     fail("Unknown project kind: " + kind)
 print("Auto Update release:", kind, version)

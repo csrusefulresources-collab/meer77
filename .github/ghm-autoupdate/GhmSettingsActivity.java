@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.os.Bundle;
 import android.view.View;
 import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.CompoundButton;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -57,6 +59,17 @@ public class GhmSettingsActivity extends Activity {
             }
         });
         box.addView(update);
+
+        CheckBox beta = new CheckBox(this);
+        beta.setText("Also offer beta versions");
+        beta.setChecked(GhmProvider.betaEnabled());
+        beta.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override public void onCheckedChanged(CompoundButton b, boolean on) {
+                GhmProvider.setBeta(on);
+                doCheck();
+            }
+        });
+        box.addView(beta);
 
         check = new Button(this);
         check.setText("Check again");

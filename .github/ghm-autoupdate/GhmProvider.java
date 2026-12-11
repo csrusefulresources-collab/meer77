@@ -3,6 +3,14 @@ package com.ghm.autoupdate;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Application;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
+import android.content.ComponentName;
+import android.content.pm.PackageManager;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
@@ -39,6 +47,7 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -46,12 +55,13 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
+import java.security.MessageDigest;
 import java.util.Collections;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * GitHub Manager Auto Update (kit version 6).
+ * GitHub Manager Auto Update (kit version 7).
  * Added to the app automatically at build time. It
  *  - checks the latest GitHub Release of this repository every time the app is opened (and again every 30 minutes),
  *  - keeps retrying with growing pauses, and as soon as the network comes back, if a check failed,
@@ -73,6 +83,7 @@ public class GhmProvider extends ContentProvider {
         public String notes = "";
         public String url = "";
         public long size;
+        public String sha256 = "";
     }
 
     public interface Callback {
@@ -198,6 +209,7 @@ public class GhmProvider extends ContentProvider {
         });
         watchNetwork(a);
         addShortcut(a);
+        scheduleBackgroundCheck(a);
     }
 
     /** When the phone gets a connection and the last check failed, check again right away. */
@@ -291,7 +303,7 @@ public class GhmProvider extends ContentProvider {
     private static void storeOffer(Info i) {
         try {
             JSONObject o = new JSONObject();
-            o.put("code", i.code).put("name", i.name).put("notes", i.notes).put("url", i.url).put("size", i.size);
+            o.put("code", i.code).put("name", i.name).put("notes", i.notes).put("url", i.url).put("size", i.size).put("sha", i.sha256);
             prefs().edit().putString("offer", o.toString()).apply();
         } catch (Exception ignored) {
         }
@@ -311,6 +323,7 @@ public class GhmProvider extends ContentProvider {
             i.notes = o.optString("notes");
             i.url = o.optString("url");
             i.size = o.optLong("size");
+            i.sha256 = o.optString("sha");
             if (i.code > installedCode() && shownCode != i.code) {
                 showOffer(i);
             } else if (i.code <= installedCode()) {
@@ -320,25 +333,46 @@ public class GhmProvider extends ContentProvider {
         }
     }
 
-    /** Reads the newest release. Returns null when the repository has no release yet. */
+    public static boolean betaEnabled() {
+        try { return prefs().getBoolean("beta", false); } catch (Exception e) { return false; }
+    }
+
+    public static void setBeta(boolean on) {
+        try { prefs().edit().putBoolean("beta", on).apply(); } catch (Exception ignored) { }
+    }
+
+    /** Reads the newest release: stable, and also beta when the user switched beta on. Null when nothing is published. */
     private static Info fetch() throws Exception {
         if (app == null || REPO.length() < 3) return null;
+        Info stable = fetchFrom("https://github.com/" + REPO + "/releases/latest/download/", true);
+        if (!betaEnabled()) return stable;
+        Info beta = null;
         try {
-            String j = httpGet("https://github.com/" + REPO + "/releases/latest/download/update.json");
+            beta = fetchFrom("https://github.com/" + REPO + "/releases/download/beta/", false);
+        } catch (Exception ignored) {
+        }
+        if (beta != null && (stable == null || beta.code > stable.code)) return beta;
+        return stable;
+    }
+
+    private static Info fetchFrom(String base, boolean apiFallback) throws Exception {
+        try {
+            String j = httpGet(base + "update.json");
             JSONObject o = new JSONObject(j);
             Info i = new Info();
             i.code = o.getLong("versionCode");
             i.name = o.optString("versionName", String.valueOf(i.code));
             i.notes = o.optString("whatsNew", "").trim();
             i.size = o.optLong("size", 0);
+            i.sha256 = o.optString("sha256", "");
             String apk = o.getString("apk");
-            i.url = "https://github.com/" + REPO + "/releases/latest/download/"
-                + URLEncoder.encode(apk, "UTF-8").replace("+", "%20");
+            i.url = base + URLEncoder.encode(apk, "UTF-8").replace("+", "%20");
             return i;
         } catch (HttpError e) {
             if (e.code != 404) throw e;
         } catch (org.json.JSONException ignored) {
         }
+        if (!apiFallback) return null;
         // older releases without update.json: use the GitHub API
         String json;
         try {
@@ -430,8 +464,22 @@ public class GhmProvider extends ContentProvider {
             .setPositiveButton("Update", new DialogInterface.OnClickListener() {
                 @Override public void onClick(DialogInterface d, int w) { startDownload(act, info); }
             })
-            .setNegativeButton("Later", null)
+            .setNegativeButton("Later", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int w) { askNotifyOnce(act); }
+            })
             .show();
+    }
+
+    /** After "Later": ask once for the notification permission so a background check can remind the user. */
+    private static void askNotifyOnce(Activity a) {
+        try {
+            if (Build.VERSION.SDK_INT >= 33 && !prefs().getBoolean("asked_notify", false)
+                && a.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+                prefs().edit().putBoolean("asked_notify", true).apply();
+                a.requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 4712);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     /** Downloads the APK with a progress dialog, then opens the installer. */
@@ -509,6 +557,9 @@ public class GhmProvider extends ContentProvider {
                     fos.close();
                     in.close();
                     if (expected > 0 && out.length() != expected) throw new IOException("incomplete download");
+                    if (info.sha256.length() == 64 && !info.sha256.equalsIgnoreCase(sha256Of(out))) {
+                        throw new IOException("the downloaded file is damaged (checksum does not match)");
+                    }
                 } catch (Exception e) {
                     error = e.getMessage() == null ? "download failed" : e.getMessage();
                     out.delete();
@@ -589,6 +640,73 @@ public class GhmProvider extends ContentProvider {
             act.startActivity(i);
         } catch (Exception e) {
             Toast.makeText(act, "Could not open the installer: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private static String sha256Of(File f) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        FileInputStream in = new FileInputStream(f);
+        try {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+        } finally {
+            in.close();
+        }
+        StringBuilder sb = new StringBuilder();
+        for (byte x : md.digest()) sb.append(String.format("%02x", x));
+        return sb.toString();
+    }
+
+    // ------------------------------------------------------------ background check (every 12 hours)
+
+    /** Used by the background job: the newer release, or null. Never shows a dialog. */
+    static Info checkSilently() {
+        try {
+            Info i = fetch();
+            if (i != null && i.code > installedCode()) {
+                storeOffer(i);
+                return i;
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    static void notifyUpdate(Context c, Info i) {
+        try {
+            if (Build.VERSION.SDK_INT >= 33
+                && c.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) return;
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (Build.VERSION.SDK_INT >= 26) {
+                nm.createNotificationChannel(new NotificationChannel("ghm_update", "App updates", NotificationManager.IMPORTANCE_DEFAULT));
+            }
+            Intent open = new Intent(c, GhmSettingsActivity.class);
+            open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            int flags = Build.VERSION.SDK_INT >= 23 ? (PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT) : PendingIntent.FLAG_UPDATE_CURRENT;
+            PendingIntent pi = PendingIntent.getActivity(c, 0, open, flags);
+            Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(c, "ghm_update") : new Notification.Builder(c);
+            b.setSmallIcon(c.getApplicationInfo().icon)
+                .setContentTitle("Update available")
+                .setContentText("Version " + i.name + " is ready. Tap to update.")
+                .setContentIntent(pi)
+                .setAutoCancel(true);
+            nm.notify(4712, b.build());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void scheduleBackgroundCheck(Application a) {
+        if (Build.VERSION.SDK_INT < 24) return;
+        try {
+            JobScheduler js = (JobScheduler) a.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+            if (js.getPendingJob(4711) != null) return;
+            JobInfo job = new JobInfo.Builder(4711, new ComponentName(a, GhmJobService.class))
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .setPeriodic(12L * 60L * 60L * 1000L)
+                .build();
+            js.schedule(job);
+        } catch (Throwable ignored) {
         }
     }
 

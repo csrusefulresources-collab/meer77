@@ -12,6 +12,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.Charset;
+import java.security.MessageDigest;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -25,7 +26,7 @@ import javax.swing.JTextArea;
 import javax.swing.SwingUtilities;
 
 /**
- * GitHub Manager Auto Update for Java and Kotlin (JVM) programs (kit version 6). JDK only, no libraries.
+ * GitHub Manager Auto Update for Java and Kotlin (JVM) programs (kit version 7). JDK only, no libraries.
  * Added to your project automatically when the release is built, together with ghm_version.txt and one call
  * GhmUpdate.auto() at the start of main().
  *   - checks the latest GitHub Release in the background, retries after network errors,
@@ -41,6 +42,8 @@ public final class GhmUpdate {
         public String version = "";
         public String notes = "";
         public String asset = "";
+        public String sha256 = "";
+        public String base = "";
         public long size;
     }
 
@@ -97,11 +100,12 @@ public final class GhmUpdate {
         info.asset = m.get("asset") != null ? m.get("asset") : (m.get("apk") != null ? m.get("apk") : "");
         info.notes = m.get("whatsNew") != null ? unescape(m.get("whatsNew")).trim() : "";
         try { info.size = Long.parseLong(m.get("size").trim()); } catch (Exception ignored) { }
+        info.sha256 = m.get("sha256") != null ? m.get("sha256").trim() : "";
         return info;
     }
 
     private static String serialize(Info i) {
-        return "versionName=" + i.version + "\nasset=" + i.asset + "\nsize=" + i.size + "\nwhatsNew=" + escape(i.notes) + "\n";
+        return "versionName=" + i.version + "\nasset=" + i.asset + "\nsize=" + i.size + "\nsha256=" + i.sha256 + "\nwhatsNew=" + escape(i.notes) + "\n";
     }
 
     private static int[] nums(String v) {
@@ -132,18 +136,46 @@ public final class GhmUpdate {
         return c;
     }
 
-    /** Latest release or null when there is none yet. Throws on network errors. */
-    public static Info fetch() throws IOException {
-        HttpURLConnection c = open("https://github.com/" + REPO + "/releases/latest/download/update.txt", 20000);
+    /** Beta versions: set the system property ghm.beta=true (or the environment variable GHM_CHANNEL=beta). */
+    private static boolean beta() {
+        return "true".equalsIgnoreCase(System.getProperty("ghm.beta")) || "beta".equalsIgnoreCase(System.getenv("GHM_CHANNEL"));
+    }
+
+    private static Info fetchFrom(String base) throws IOException {
+        HttpURLConnection c = open(base + "update.txt", 20000);
         int code = c.getResponseCode();
         if (code == 404) return null;
         if (code != 200) throw new IOException("HTTP " + code);
         InputStream in = c.getInputStream();
         try {
-            return parse(new String(readAll(in), UTF8));
+            Info i = parse(new String(readAll(in), UTF8));
+            if (i != null) i.base = base;
+            return i;
         } finally {
             in.close();
         }
+    }
+
+    /** Latest release (stable, and beta when switched on) or null when there is none yet. Throws on network errors. */
+    public static Info fetch() throws IOException {
+        Info stable = fetchFrom("https://github.com/" + REPO + "/releases/latest/download/");
+        if (!beta()) return stable;
+        Info b = null;
+        try {
+            b = fetchFrom("https://github.com/" + REPO + "/releases/download/beta/");
+        } catch (IOException ignored) {
+        }
+        if (b != null && (stable == null || cmp(b.version, stable.version) > 0)) return b;
+        return stable;
+    }
+
+    private static int cmp(String x, String y) {
+        int[] a = nums(x);
+        int[] b = nums(y);
+        for (int i = 0; i < a.length; i++) {
+            if (a[i] != b[i]) return a[i] > b[i] ? 1 : -1;
+        }
+        return 0;
     }
 
     /** Returns the release when it is newer than the running version, otherwise null. */
@@ -161,10 +193,29 @@ public final class GhmUpdate {
         }
     }
 
+    private static String sha256Of(File f) throws IOException {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            java.io.FileInputStream in = new java.io.FileInputStream(f);
+            try {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            } finally {
+                in.close();
+            }
+            StringBuilder sb = new StringBuilder();
+            for (byte x : md.digest()) sb.append(String.format("%02x", x));
+            return sb.toString();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IOException(e.getMessage());
+        }
+    }
+
     /** Downloads the new file into dir and returns it. */
     public static File download(Info info, File dir) throws IOException {
-        String link = "https://github.com/" + REPO + "/releases/latest/download/"
-            + URLEncoder.encode(info.asset, "UTF-8").replace("+", "%20");
+        String root = info.base.length() > 0 ? info.base : "https://github.com/" + REPO + "/releases/latest/download/";
+        String link = root + URLEncoder.encode(info.asset, "UTF-8").replace("+", "%20");
         File part = new File(dir, info.asset + ".part");
         File out = new File(dir, info.asset);
         IOException last = null;
@@ -183,6 +234,10 @@ public final class GhmUpdate {
                     in.close();
                 }
                 if (info.size > 0 && part.length() != info.size) throw new IOException("incomplete download");
+                if (info.sha256.length() == 64 && !info.sha256.equalsIgnoreCase(sha256Of(part))) {
+                    part.delete();
+                    throw new IOException("the downloaded file is damaged (checksum does not match)");
+                }
                 if (out.exists()) out.delete();
                 if (!part.renameTo(out)) throw new IOException("could not save " + out);
                 return out;
