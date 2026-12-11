@@ -10,6 +10,10 @@ on:
         description: What is new in this update
         required: false
         default: ''
+      channel:
+        description: stable or beta
+        required: false
+        default: 'stable'
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -82,6 +86,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           NOTES: ${{ github.event.inputs.notes }}
+          CHANNEL: ${{ github.event.inputs.channel }}
         run: |
           APK=$(ls APK/*.apk | head -n 1)
           BT_DIR=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
@@ -91,9 +96,15 @@ jobs:
           if [ -z "$VCODE" ]; then echo "Could not read versionCode from the APK"; exit 1; fi
           TAG="v${VNAME:-0}-$VCODE"
           { if [ -n "$NOTES" ]; then echo "$NOTES"; else echo "Update $VNAME"; fi; echo; echo "---"; echo "versionCode: $VCODE"; } > /tmp/notes.txt
-          export VCODE VNAME APK
-          python3 -c "import json,os; print(json.dumps({'versionCode':int(os.environ['VCODE']),'versionName':os.environ['VNAME'],'whatsNew':os.environ.get('NOTES',''),'apk':os.path.basename(os.environ['APK']),'size':os.path.getsize(os.environ['APK'])}))" > /tmp/update.json
-          gh release create "$TAG" "$APK" /tmp/update.json --title "${VNAME:-Update} ($VCODE)" --notes-file /tmp/notes.txt --target "main" || { gh release upload "$TAG" "$APK" /tmp/update.json --clobber && gh release edit "$TAG" --notes-file /tmp/notes.txt; }
+          SHA=$(sha256sum "$APK" | cut -d' ' -f1)
+          export VCODE VNAME APK SHA
+          python3 -c "import json,os; print(json.dumps({'versionCode':int(os.environ['VCODE']),'versionName':os.environ['VNAME'],'whatsNew':os.environ.get('NOTES',''),'apk':os.path.basename(os.environ['APK']),'size':os.path.getsize(os.environ['APK']),'sha256':os.environ['SHA'],'channel':os.environ.get('CHANNEL') or 'stable'}))" > /tmp/update.json
+          if [ "$CHANNEL" = "beta" ]; then
+            gh release delete beta --yes --cleanup-tag || true
+            gh release create beta "$APK" /tmp/update.json --prerelease --title "${VNAME:-Update} ($VCODE) beta" --notes-file /tmp/notes.txt --target "main"
+          else
+            gh release create "$TAG" "$APK" /tmp/update.json --title "${VNAME:-Update} ($VCODE)" --notes-file /tmp/notes.txt --target "main" || { gh release upload "$TAG" "$APK" /tmp/update.json --clobber && gh release edit "$TAG" --notes-file /tmp/notes.txt; }
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: "app-release-signed"
