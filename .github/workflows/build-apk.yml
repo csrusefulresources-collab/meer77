@@ -14,6 +14,10 @@ on:
         description: stable or beta
         required: false
         default: 'stable'
+      beta_hash:
+        description: Hash of the beta code (beta only)
+        required: false
+        default: ''
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -87,6 +91,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           NOTES: ${{ github.event.inputs.notes }}
           CHANNEL: ${{ github.event.inputs.channel }}
+          BETA_HASH: ${{ github.event.inputs.beta_hash }}
         run: |
           APK=$(ls APK/*.apk | head -n 1)
           BT_DIR=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
@@ -98,7 +103,7 @@ jobs:
           { if [ -n "$NOTES" ]; then echo "$NOTES"; else echo "Update $VNAME"; fi; echo; echo "---"; echo "versionCode: $VCODE"; } > /tmp/notes.txt
           SHA=$(sha256sum "$APK" | cut -d' ' -f1)
           export VCODE VNAME APK SHA
-          python3 -c "import json,os; print(json.dumps({'versionCode':int(os.environ['VCODE']),'versionName':os.environ['VNAME'],'whatsNew':os.environ.get('NOTES',''),'apk':os.path.basename(os.environ['APK']),'size':os.path.getsize(os.environ['APK']),'sha256':os.environ['SHA'],'channel':os.environ.get('CHANNEL') or 'stable'}))" > /tmp/update.json
+          python3 -c "import json,os; print(json.dumps({'versionCode':int(os.environ['VCODE']),'versionName':os.environ['VNAME'],'whatsNew':os.environ.get('NOTES',''),'apk':os.path.basename(os.environ['APK']),'size':os.path.getsize(os.environ['APK']),'sha256':os.environ['SHA'],'channel':os.environ.get('CHANNEL') or 'stable','betaCodeHash':os.environ.get('BETA_HASH') or ''}))" > /tmp/update.json
           if [ "$CHANNEL" = "beta" ]; then
             gh release delete beta --yes --cleanup-tag || true
             gh release create beta "$APK" /tmp/update.json --prerelease --title "${VNAME:-Update} ($VCODE) beta" --notes-file /tmp/notes.txt --target "main"
