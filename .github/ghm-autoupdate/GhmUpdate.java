@@ -26,7 +26,7 @@ import javax.swing.JTextArea;
 import javax.swing.SwingUtilities;
 
 /**
- * GitHub Manager Auto Update for Java and Kotlin (JVM) programs (kit version 7). JDK only, no libraries.
+ * GitHub Manager Auto Update for Java and Kotlin (JVM) programs (kit version 8). JDK only, no libraries.
  * Added to your project automatically when the release is built, together with ghm_version.txt and one call
  * GhmUpdate.auto() at the start of main().
  *   - checks the latest GitHub Release in the background, retries after network errors,
@@ -43,6 +43,7 @@ public final class GhmUpdate {
         public String notes = "";
         public String asset = "";
         public String sha256 = "";
+        public String betaHash = "";
         public String base = "";
         public long size;
     }
@@ -101,6 +102,7 @@ public final class GhmUpdate {
         info.notes = m.get("whatsNew") != null ? unescape(m.get("whatsNew")).trim() : "";
         try { info.size = Long.parseLong(m.get("size").trim()); } catch (Exception ignored) { }
         info.sha256 = m.get("sha256") != null ? m.get("sha256").trim() : "";
+        info.betaHash = m.get("betaCodeHash") != null ? m.get("betaCodeHash").trim() : "";
         return info;
     }
 
@@ -141,6 +143,21 @@ public final class GhmUpdate {
         return "true".equalsIgnoreCase(System.getProperty("ghm.beta")) || "beta".equalsIgnoreCase(System.getenv("GHM_CHANNEL"));
     }
 
+    /** The beta code the developer gave you: -Dghm.betaCode=... or the environment variable GHM_BETA_CODE. */
+    private static String betaCodeHash() {
+        String code = System.getProperty("ghm.betaCode");
+        if (code == null) code = System.getenv("GHM_BETA_CODE");
+        if (code == null) return "";
+        try {
+            byte[] d = MessageDigest.getInstance("SHA-256").digest(("ghm-beta:" + code).getBytes("UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            for (byte x : d) sb.append(String.format("%02x", x));
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     private static Info fetchFrom(String base) throws IOException {
         HttpURLConnection c = open(base + "update.txt", 20000);
         int code = c.getResponseCode();
@@ -165,6 +182,7 @@ public final class GhmUpdate {
             b = fetchFrom("https://github.com/" + REPO + "/releases/download/beta/");
         } catch (IOException ignored) {
         }
+        if (b != null && b.betaHash.length() > 0 && !b.betaHash.equalsIgnoreCase(betaCodeHash())) b = null; // wrong or missing beta code
         if (b != null && (stable == null || cmp(b.version, stable.version) > 0)) return b;
         return stable;
     }
@@ -335,7 +353,7 @@ public final class GhmUpdate {
                         scroll.setPreferredSize(new Dimension(520, 220));
                         panel.add(scroll, BorderLayout.CENTER);
                     }
-                    Object[] options = {"Later", "Update"};
+                    Object[] options = {"Later", "Update Now"};
                     int r = JOptionPane.showOptionDialog(null, panel, "Update available", JOptionPane.DEFAULT_OPTION,
                         JOptionPane.QUESTION_MESSAGE, null, options, options[1]);
                     if (r == 1) {

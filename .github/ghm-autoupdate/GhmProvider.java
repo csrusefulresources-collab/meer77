@@ -61,7 +61,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * GitHub Manager Auto Update (kit version 7).
+ * GitHub Manager Auto Update (kit version 8).
  * Added to the app automatically at build time. It
  *  - checks the latest GitHub Release of this repository every time the app is opened (and again every 30 minutes),
  *  - keeps retrying with growing pauses, and as soon as the network comes back, if a check failed,
@@ -84,6 +84,7 @@ public class GhmProvider extends ContentProvider {
         public String url = "";
         public long size;
         public String sha256 = "";
+        public String betaHash = "";
     }
 
     public interface Callback {
@@ -338,18 +339,98 @@ public class GhmProvider extends ContentProvider {
     }
 
     public static void setBeta(boolean on) {
-        try { prefs().edit().putBoolean("beta", on).apply(); } catch (Exception ignored) { }
+        try {
+            SharedPreferences.Editor e = prefs().edit().putBoolean("beta", on);
+            if (!on) e.remove("beta_hash");
+            e.apply();
+        } catch (Exception ignored) { }
     }
 
-    /** Reads the newest release: stable, and also beta when the user switched beta on. Null when nothing is published. */
+    static String betaHashOf(String code) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] d = md.digest(("ghm-beta:" + code).getBytes("UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            for (byte x : d) sb.append(String.format("%02x", x));
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static final String BETA_URL_PART = "/releases/download/beta/";
+
+    /**
+     * Turns beta on for this phone. The beta version is for testers: when the developer protected it with a code,
+     * the tester must type that code here. Without the right code beta stays off and no beta update is offered.
+     * [done] runs on the UI thread with null on success or a message.
+     */
+    public static void enableBeta(final Activity act, final Callback done) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                Info b = null;
+                String err = null;
+                try {
+                    b = fetchFrom("https://github.com/" + REPO + BETA_URL_PART, false);
+                } catch (Exception e) {
+                    err = "Could not check the beta version (" + (e.getMessage() == null ? "no connection" : e.getMessage()) + ")";
+                }
+                final Info beta = b;
+                final String e2 = err;
+                UI.post(new Runnable() {
+                    @Override public void run() {
+                        if (e2 != null) { done.done(null, e2); return; }
+                        if (beta == null) { done.done(null, "No beta version is published yet."); return; }
+                        if (beta.betaHash.length() == 0) {
+                            prefs().edit().putBoolean("beta", true).putString("beta_hash", "").apply();
+                            done.done(null, null);
+                            return;
+                        }
+                        askBetaCode(act, beta.betaHash, done);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private static void askBetaCode(final Activity act, final String expected, final Callback done) {
+        final android.widget.EditText input = new android.widget.EditText(act);
+        input.setHint("Beta code");
+        input.setSingleLine(true);
+        new AlertDialog.Builder(act)
+            .setTitle("Beta code")
+            .setMessage("The beta version is for testers. Type the beta code you were given.")
+            .setView(input)
+            .setCancelable(false)
+            .setNegativeButton("Cancel", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int w) { done.done(null, "Beta stays off."); }
+            })
+            .setPositiveButton("Continue", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int w) {
+                    String h = betaHashOf(input.getText().toString().trim());
+                    if (h.equalsIgnoreCase(expected)) {
+                        prefs().edit().putBoolean("beta", true).putString("beta_hash", h).apply();
+                        done.done(null, null);
+                    } else {
+                        done.done(null, "That beta code is not correct. Beta stays off.");
+                    }
+                }
+            })
+            .show();
+    }
+
+    /** Newest release: stable, and beta too when this tester switched beta on with the right code. */
     private static Info fetch() throws Exception {
         if (app == null || REPO.length() < 3) return null;
         Info stable = fetchFrom("https://github.com/" + REPO + "/releases/latest/download/", true);
         if (!betaEnabled()) return stable;
         Info beta = null;
         try {
-            beta = fetchFrom("https://github.com/" + REPO + "/releases/download/beta/", false);
+            beta = fetchFrom("https://github.com/" + REPO + BETA_URL_PART, false);
         } catch (Exception ignored) {
+        }
+        if (beta != null && beta.betaHash.length() > 0 && !beta.betaHash.equalsIgnoreCase(prefs().getString("beta_hash", ""))) {
+            beta = null; // the developer changed the code: the tester has to enter the new one
         }
         if (beta != null && (stable == null || beta.code > stable.code)) return beta;
         return stable;
@@ -365,6 +446,7 @@ public class GhmProvider extends ContentProvider {
             i.notes = o.optString("whatsNew", "").trim();
             i.size = o.optLong("size", 0);
             i.sha256 = o.optString("sha256", "");
+            i.betaHash = o.optString("betaCodeHash", "");
             String apk = o.getString("apk");
             i.url = base + URLEncoder.encode(apk, "UTF-8").replace("+", "%20");
             return i;
@@ -461,7 +543,7 @@ public class GhmProvider extends ContentProvider {
         shown = new AlertDialog.Builder(act)
             .setTitle("Update available")
             .setView(box)
-            .setPositiveButton("Update", new DialogInterface.OnClickListener() {
+            .setPositiveButton("Update Now", new DialogInterface.OnClickListener() {
                 @Override public void onClick(DialogInterface d, int w) { startDownload(act, info); }
             })
             .setNegativeButton("Later", new DialogInterface.OnClickListener() {

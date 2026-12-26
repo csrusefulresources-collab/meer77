@@ -20,6 +20,7 @@ public class GhmSettingsActivity extends Activity {
     private Button check;
     private Button update;
     private GhmProvider.Info found;
+    private boolean settingBeta = false;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -51,7 +52,7 @@ public class GhmSettingsActivity extends Activity {
         box.addView(notes);
 
         update = new Button(this);
-        update.setText("Update");
+        update.setText("Update Now");
         update.setVisibility(View.GONE);
         update.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
@@ -60,13 +61,30 @@ public class GhmSettingsActivity extends Activity {
         });
         box.addView(update);
 
-        CheckBox beta = new CheckBox(this);
-        beta.setText("Also offer beta versions");
+        final CheckBox beta = new CheckBox(this);
+        beta.setText("Beta versions for testers (needs a beta code)");
         beta.setChecked(GhmProvider.betaEnabled());
         beta.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
-            @Override public void onCheckedChanged(CompoundButton b, boolean on) {
-                GhmProvider.setBeta(on);
-                doCheck();
+            @Override public void onCheckedChanged(final CompoundButton b, boolean on) {
+                if (settingBeta) return;
+                if (!on) {
+                    GhmProvider.setBeta(false);
+                    doCheck();
+                    return;
+                }
+                status.setText("Checking the beta version...");
+                GhmProvider.enableBeta(GhmSettingsActivity.this, new GhmProvider.Callback() {
+                    @Override public void done(GhmProvider.Info info, String error) {
+                        if (error != null) {
+                            settingBeta = true;
+                            b.setChecked(false);
+                            settingBeta = false;
+                            status.setText(error);
+                        } else {
+                            doCheck();
+                        }
+                    }
+                });
             }
         });
         box.addView(beta);

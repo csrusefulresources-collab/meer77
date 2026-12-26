@@ -1,4 +1,4 @@
-# GitHub Manager Auto Update for Python projects (kit version 7). Standard library only.
+# GitHub Manager Auto Update for Python projects (kit version 8). Standard library only.
 #
 # Added to your project automatically when the release is built:  ghm_update.py (this file),
 # ghm_version.py (the version of this build) and one line at the top of your main script that calls auto().
@@ -51,6 +51,11 @@ def _get(url, timeout=20):
 
 
 beta = os.environ.get("GHM_CHANNEL", "").lower() == "beta"  # set ghm_update.beta = True for beta versions
+beta_code = os.environ.get("GHM_BETA_CODE", "")  # the beta code the developer gave you (set ghm_update.beta_code = "...")
+
+
+def _code_hash(code):
+    return hashlib.sha256(("ghm-beta:" + code).encode("utf-8")).hexdigest()
 
 
 def _fetch_from(base):
@@ -74,6 +79,9 @@ def fetch():
         b = _fetch_from("https://github.com/%s/releases/download/beta/" % REPO)
     except Exception:
         b = None
+    wanted = (b or {}).get("betaCodeHash") or ""
+    if b and wanted and wanted.lower() != _code_hash(beta_code):
+        b = None  # wrong or missing beta code: no beta update
     if b and (not stable or _vtuple(b.get("version") or b.get("versionName")) > _vtuple(stable.get("version") or stable.get("versionName"))):
         return b
     return stable

@@ -1,4 +1,4 @@
-# GitHub Manager: build and publish an update release (kit version 7).
+# GitHub Manager: build and publish an update release (kit version 8).
 # Runs inside GitHub Actions for NVDA add-ons, Python, Lua and Java/Kotlin (JVM) projects.
 # It adds the update checker to the build only (your repository files are not committed), sets the version,
 # builds the file users download, and publishes a GitHub Release that the update checker reads.
@@ -23,6 +23,7 @@ branch = os.environ.get("GHM_BRANCH", "")
 dry = bool(os.environ.get("GHM_DRY"))
 publish_it = (os.environ.get("GHM_PUBLISH", "true").strip().lower() != "false")
 channel = (os.environ.get("GHM_CHANNEL") or "stable").strip().lower()
+beta_hash = (os.environ.get("GHM_BETA_HASH") or "").strip().lower() if channel == "beta" else ""
 kit = os.path.dirname(os.path.abspath(__file__))
 root = os.getcwd()
 dist = os.path.join(root, "ghm_dist")
@@ -355,11 +356,11 @@ def publish(asset, extras=()):
     size = os.path.getsize(asset) if os.path.exists(asset) else 0
     sha = sha256_file(asset) if os.path.exists(asset) else ""
     info = {"versionName": version, "version": version, "versionCode": run_no, "whatsNew": notes,
-            "asset": name, "apk": name, "size": size, "sha256": sha, "channel": channel}
+            "asset": name, "apk": name, "size": size, "sha256": sha, "channel": channel, "betaCodeHash": beta_hash}
     os.makedirs(dist, exist_ok=True)
     jp, tp, np_ = os.path.join(dist, "update.json"), os.path.join(dist, "update.txt"), os.path.join(dist, "notes.txt")
     write(jp, json.dumps(info, indent=2, ensure_ascii=False) + "\n")
-    write(tp, "versionName=%s\nversionCode=%d\nasset=%s\nsize=%d\nsha256=%s\nwhatsNew=%s\n" % (version, run_no, name, size, sha, esc(notes)))
+    write(tp, "versionName=%s\nversionCode=%d\nasset=%s\nsize=%d\nsha256=%s\nbetaCodeHash=%s\nwhatsNew=%s\n" % (version, run_no, name, size, sha, beta_hash, esc(notes)))
     write(np_, (notes.strip() or "Update " + version) + "\n\n---\nversionCode: %d\n" % run_no)
     beta = channel == "beta"
     tag = "beta" if beta else "v" + re.sub(r"[^0-9A-Za-z._-]", "-", version)

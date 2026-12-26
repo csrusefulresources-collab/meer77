@@ -1,5 +1,5 @@
 # -*- coding: UTF-8 -*-
-# GitHub Manager Auto Update for NVDA add-ons (kit version 7).
+# GitHub Manager Auto Update for NVDA add-ons (kit version 8).
 # Added to the add-on automatically when it is built. It is a separate global plugin, so none of your own
 # add-on code is changed. At NVDA start (after 30 seconds) and then every 6 hours it looks at the latest
 # GitHub Release of this add-on. When a newer version exists it shows What's new and offers to download and
@@ -60,11 +60,21 @@ def _beta_file():
     return os.path.join(globalVars.appArgs.configPath, "ghmUpdate-%s.beta" % REPO.replace("/", "_"))
 
 
-def _beta_on():
+def _beta_hash():
+    """The accepted beta code (as a hash) of this tester, "open" for a beta without code, or None when beta is off."""
     try:
-        return os.path.isfile(_beta_file())
+        with open(_beta_file(), encoding="utf-8") as f:
+            return f.read().strip()
     except Exception:
-        return False
+        return None
+
+
+def _beta_on():
+    return _beta_hash() is not None
+
+
+def _code_hash(code):
+    return hashlib.sha256(("ghm-beta:" + code).encode("utf-8")).hexdigest()
 
 
 def _fetch_from(base):
@@ -88,13 +98,16 @@ def _fetch_info():
         beta = _fetch_from("https://github.com/%s/releases/download/beta/" % REPO)
     except Exception:
         beta = None
+    wanted = (beta or {}).get("betaCodeHash") or ""
+    if beta and wanted and wanted.lower() != (_beta_hash() or "").lower():
+        beta = None  # the developer changed the beta code: the tester has to enter the new one
     if beta and (not stable or _vtuple(beta.get("version") or beta.get("versionName")) > _vtuple(stable.get("version") or stable.get("versionName"))):
         return beta
     return stable
 
 
 class _UpdateDialog(wx.Dialog):
-    """What's new in a read-only, scrollable text box; two buttons: Later and Update."""
+    """What's new in a read-only, scrollable text box; two buttons: Later and Update Now."""
 
     def __init__(self, parent, title, header, notes):
         super().__init__(parent, title=title)
@@ -109,7 +122,7 @@ class _UpdateDialog(wx.Dialog):
             sizer.Add(self.notes, 1, wx.ALL | wx.EXPAND, 10)
         buttons = wx.BoxSizer(wx.HORIZONTAL)
         later = wx.Button(self, wx.ID_CANCEL, label="Later")
-        update = wx.Button(self, wx.ID_OK, label="Update")
+        update = wx.Button(self, wx.ID_OK, label="Update Now")
         buttons.Add(later, 0, wx.RIGHT, 10)
         buttons.Add(update)
         sizer.Add(buttons, 0, wx.ALL | wx.ALIGN_RIGHT, 10)
@@ -121,7 +134,7 @@ class _UpdateDialog(wx.Dialog):
 
 
 def _ask_update(header, notes, title):
-    """True when the user chose Update."""
+    """True when the user chose Update Now."""
     try:
         gui.mainFrame.prePopup()
     except Exception:
@@ -172,14 +185,65 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         super().terminate()
 
     def _toggle_beta(self, evt):
-        try:
-            if _beta_on():
+        if _beta_on():
+            try:
                 os.remove(_beta_file())
-            else:
-                open(_beta_file(), "w").close()
-            ui.message("Beta versions %s" % ("on" if _beta_on() else "off"))
+            except Exception:
+                pass
+            ui.message("Beta versions off")
+            self._betaItem.Check(False)
+            self._check(True)
+            return
+        self._betaItem.Check(False)
+        ui.message("Checking the beta version")
+
+        def worker():
+            info, err = None, None
+            try:
+                info = _fetch_from("https://github.com/%s/releases/download/beta/" % REPO)
+            except Exception as e:
+                err = str(e) or e.__class__.__name__
+            wx.CallAfter(self._beta_prompt, info, err)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _beta_prompt(self, info, err):
+        title = "Beta versions: %s" % self._name
+        if err:
+            gui.messageBox("Could not check the beta version.\n(%s)" % err, title, wx.OK | wx.ICON_ERROR)
+            return
+        if not info:
+            gui.messageBox("No beta version is published yet.", title, wx.OK | wx.ICON_INFORMATION)
+            return
+        wanted = (info.get("betaCodeHash") or "").lower()
+        accepted = "open"
+        if wanted:
+            dlg = wx.TextEntryDialog(gui.mainFrame, "The beta version is for testers. Type the beta code you were given.", title)
+            try:
+                gui.mainFrame.prePopup()
+            except Exception:
+                pass
+            ok = dlg.ShowModal() == wx.ID_OK
+            code = dlg.GetValue().strip()
+            dlg.Destroy()
+            try:
+                gui.mainFrame.postPopup()
+            except Exception:
+                pass
+            if not ok:
+                return
+            if _code_hash(code) != wanted:
+                gui.messageBox("That beta code is not correct. Beta stays off.", title, wx.OK | wx.ICON_ERROR)
+                return
+            accepted = wanted
+        try:
+            with open(_beta_file(), "w", encoding="utf-8") as f:
+                f.write(accepted)
         except Exception:
-            logHandler.log.warning("GHM update: cannot change the beta setting", exc_info=True)
+            logHandler.log.warning("GHM update: cannot save the beta setting", exc_info=True)
+            return
+        self._betaItem.Check(True)
+        ui.message("Beta versions on")
         self._check(True)
 
     @scriptHandler.script(description="Check for updates of this add-on")
