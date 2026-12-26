@@ -1,0 +1,31 @@
+name: GHM Unzip
+on:
+  workflow_dispatch:
+    inputs:
+      zips:
+        description: Zip files in the repository, separated by |
+        required: true
+      dest:
+        description: Folder to extract into (empty = repository root)
+        required: false
+        default: ''
+      flatten:
+        description: Skip the single top folder of a zip
+        required: false
+        default: 'true'
+permissions:
+  contents: write
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Extract the zip files
+        env:
+          GHM_ZIPS: ${{ github.event.inputs.zips }}
+          GHM_DEST: ${{ github.event.inputs.dest }}
+          GHM_FLATTEN: ${{ github.event.inputs.flatten }}
+        run: python3 .github/ghm-autoupdate/unzip.py
