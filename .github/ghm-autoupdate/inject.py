@@ -1,4 +1,4 @@
-# GitHub Manager Auto Update (kit version 9): runs inside the GitHub Actions build, before the APK is compiled.
+# GitHub Manager Auto Update (kit version 10): runs inside the GitHub Actions build, before the APK is compiled.
 # It adds the update checker to the app module for this build only. Your repository files are not changed.
 # If something does not fit, it only prints a warning: the APK is still built (without Auto Update) and no release is made.
 import glob
@@ -73,7 +73,8 @@ def main():
     if "com.ghm.autoupdate" not in t:
         perms = ""
         for p in ("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE",
-                  "android.permission.REQUEST_INSTALL_PACKAGES", "android.permission.POST_NOTIFICATIONS"):
+                  "android.permission.REQUEST_INSTALL_PACKAGES", "android.permission.POST_NOTIFICATIONS",
+                  "android.permission.RECEIVE_BOOT_COMPLETED"):
             if p not in t:
                 perms += '\n    <uses-permission android:name="' + p + '" />'
         t = re.sub(r"(<manifest[^>]*>)", lambda m: m.group(1) + perms, t, count=1)
